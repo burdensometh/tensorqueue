@@ -1,0 +1,9 @@
+[project]
+name = "tensorqueue"
+version = "1.0.0"
+description = "A deterministic asynchronous CPU device runtime for tensor workloads"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.ruff]
+target-version = "py311"

@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "arena_bytes": 64,
+  "scratch_bytes": 40,
+  "lanes": {
+    "shared": 3
+  },
+  "engine_slots": {
+    "compute": 1,
+    "copy": 2
+  },
+  "streams": [
+    {
+      "name": "upload",
+      "lane": "shared"
+    },
+    {
+      "name": "infer",
+      "lane": "shared"
+    },
+    {
+      "name": "observe",
+      "lane": "shared"
+    }
+  ],
+  "actions": [
+    {
+      "action": "tensor",
+      "name": "buffer",
+      "shape": [
+        4
+      ],
+      "dtype": "i32",
+      "values": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "action": "tensor",
+      "name": "response",
+      "shape": [
+        2
+      ],
+      "dtype": "i32",
+      "values": [
+        0,
+        0
+      ]
+    },
+    {
+      "action": "view",
+      "name": "tail",
+      "allocation": "buffer",
+      "shape": [
+        2
+      ],
+      "dtype": "i32",
+      "offset": 8
+    },
+    {
+      "action": "submit",
+      "command": {
+        "label": "replace-tail",
+        "opcode": "fill",
+        "stream": "upload",
+        "output": "tail",
+        "ticks": 3,
+        "attrs": {
+          "value": 9
+        }
+      }
+    },
+    {
+      "action": "submit",
+      "command": {
+        "label": "read-old",
+        "opcode": "copy",
+        "stream": "infer",
+        "inputs": [
+          "tail"
+        ],
+        "output": "response",
+        "ticks": 2
+      }
+    },
+    {
+      "action": "advance",
+      "tick": 1
+    },
+    {
+      "action": "observe",
+      "name": "before-complete",
+      "view": "response"
+    },
+    {
+      "action": "retire",
+      "name": "buffer"
+    },
+    {
+      "action": "tensor",
+      "name": "buffer",
+      "shape": [
+        4
+      ],
+      "dtype": "i32",
+      "values": [
+        5,
+        6,
+        7,
+        8
+      ]
+    },
+    {
+      "action": "submit",
+      "command": {
+        "label": "touch-new",
+        "opcode": "fill",
+        "stream": "observe",
+        "output": "buffer",
+        "ticks": 1,
+        "attrs": {
+          "value": 12
+        }
+      }
+    },
+    {
+      "action": "advance",
+      "tick": 2
+    },
+    {
+      "action": "observe",
+      "name": "new-generation",
+      "view": "buffer"
+    },
+    {
+      "action": "submit",
+      "command": {
+        "label": "finish-device",
+        "opcode": "barrier",
+        "stream": "observe",
+        "attrs": {
+          "scope": "device"
+        }
+      }
+    },
+    {
+      "action": "drain"
+    },
+    {
+      "action": "observe",
+      "name": "complete-old",
+      "view": "response"
+    }
+  ],
+  "outputs": [
+    "buffer",
+    "response"
+  ]
+}
