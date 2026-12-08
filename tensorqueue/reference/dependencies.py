@@ -77,16 +77,21 @@ class DependencyAnalysis:
     @staticmethod
     def _calculate_status(node, priors):
         state = node.row["state"]
+        roles = {item["ticket"]: item["reasons"] for item in node.row["dependencies"]}
+
+        def released(prior):
+            return prior.row["state"] == "cancelled" and roles[prior.ticket] == ["hazard"]
+
         if state == "blocked":
             for prior in priors:
                 observed = prior.row["ended"] <= node.row["ended"]
-                if observed and prior.row["state"] in {"blocked", "cancelled", "failed"}:
+                if observed and prior.row["state"] in {"blocked", "cancelled", "failed"} and not released(prior):
                     node.failed_roots.update(prior.failed_roots)
             if not node.failed_roots:
                 raise EvidenceError(f"blocked job {node.label!r} has no observed failure cause")
         elif state in {"cancelled", "failed"}:
             node.failed_roots.add(node.ticket)
-        if all(prior.row["state"] == "succeeded" for prior in priors):
+        if all(prior.row["state"] == "succeeded" or released(prior) for prior in priors):
             submitted = node.row["submitted"]
             node.ready_tick = max([submitted] + [prior.row["ended"] for prior in priors])
             started = node.row["started"]

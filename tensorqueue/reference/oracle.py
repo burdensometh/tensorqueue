@@ -255,6 +255,11 @@ class Oracle:
             key=lambda item: (-self.streams[item.command.stream].priority, item.ticket),
         )
 
+    @staticmethod
+    def _released(job, prior):
+        """A cancelled prerequisite frees a dependent that only waited on storage."""
+        return prior.state == "cancelled" and job.dependencies[prior.ticket] == {"hazard"}
+
     def _pump(self):
         for job in self.jobs.values():
             if job.state == "running" and job.due == self.clock:
@@ -264,12 +269,18 @@ class Oracle:
             changed = False
             for job in self._ready_order():
                 priors = [self.jobs[ticket] for ticket in sorted(job.dependencies)]
-                failure = next((old for old in priors if old.state in TERMINAL - {"succeeded"}), None)
+                failure = next(
+                    (
+                        old for old in priors
+                        if old.state in TERMINAL - {"succeeded"} and not self._released(job, old)
+                    ),
+                    None,
+                )
                 if failure is not None:
                     self._terminal(job, "blocked", f"dependency {failure.label!r} {failure.state}")
                     changed = True
                     continue
-                if any(old.state != "succeeded" for old in priors):
+                if any(old.state != "succeeded" and not self._released(job, old) for old in priors):
                     continue
                 lanes, engines, scratch = self._usage()
                 lane = self.streams[job.command.stream].lane

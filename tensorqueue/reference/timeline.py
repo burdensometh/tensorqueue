@@ -39,6 +39,14 @@ def _peak(current, maximum):
         maximum[label] = max(maximum[label], count)
 
 
+def _released(terminal, dependency):
+    """A cancelled prerequisite frees a pure storage wait recorded in the evidence."""
+    return (
+        terminal.get(dependency["ticket"]) == "cancelled"
+        and dependency["reasons"] == ["hazard"]
+    )
+
+
 class Timeline:
     def __init__(self, document):
         self.document = validate_evidence(document)
@@ -115,7 +123,10 @@ class Timeline:
     def _start(self, ticket, job, detail):
         if ticket in self.running or ticket in self.terminal or self.clock != job["started"]:
             raise EvidenceError(f"invalid start of {ticket}")
-        if any(self.terminal.get(dep["ticket"]) != "succeeded" for dep in job["dependencies"]):
+        if any(
+            self.terminal.get(dep["ticket"]) != "succeeded" and not _released(self.terminal, dep)
+            for dep in job["dependencies"]
+        ):
             raise EvidenceError(f"start before successful prerequisites for {ticket}")
         if detail["due"] != self.clock + job["ticks"]:
             raise EvidenceError(f"wrong completion tick for {ticket}")
@@ -146,10 +157,12 @@ class Timeline:
         if state == "failed" and self.clock not in {run.due, job["started"]}:
             raise EvidenceError(f"failure outside a device fault point for {ticket}")
         if state == "blocked":
-            if run is not None or not any(
-                self.terminal.get(dep["ticket"]) in {"blocked", "failed", "cancelled"}
+            causes = (
+                self.terminal.get(dep["ticket"])
                 for dep in job["dependencies"]
-            ):
+                if not _released(self.terminal, dep)
+            )
+            if run is not None or not any(cause in {"blocked", "failed", "cancelled"} for cause in causes):
                 raise EvidenceError(f"unexplained block of {ticket}")
         if run is not None:
             self.lanes[run.lane] -= 1

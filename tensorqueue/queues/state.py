@@ -32,6 +32,21 @@ class Reason(str, Enum):
     BARRIER = "barrier"
 
 
+STORAGE_WAIT_REASONS = frozenset({Reason.HAZARD})
+
+
+def releases_storage_wait(state: JobState, reasons: frozenset[Reason]) -> bool:
+    """Whether a terminal prerequisite frees a pure storage wait.
+
+    Cancellation retires the command's hazard footprint and storage lease without
+    touching its target bytes, so an edge that only ordered storage access is
+    satisfied by the last committed bytes. Edges that also carry stream, explicit
+    or barrier reasons, and failed or blocked prerequisites, keep the original
+    blocking rule.
+    """
+    return state is JobState.CANCELLED and reasons == STORAGE_WAIT_REASONS
+
+
 @dataclass(frozen=True, slots=True)
 class Dependency:
     ticket: int

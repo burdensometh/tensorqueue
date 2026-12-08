@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 
-from tensorqueue.queues import Job, JobState, Scheduler
+from tensorqueue.queues import Job, JobState, Scheduler, releases_storage_wait
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +68,8 @@ class DispatchInspection:
         for edge in job.request.dependencies:
             prior = self.scheduler.job(edge.ticket)
             if prior.state is JobState.SUCCEEDED:
+                continue
+            if releases_storage_wait(prior.state, edge.reasons):
                 continue
             kind = "failed-prerequisite" if prior.state.terminal else "pending-prerequisite"
             waits.append(Blocker(kind, prior.label, (prior.ticket,)))

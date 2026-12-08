@@ -2,7 +2,7 @@ import unittest
 
 from tensorqueue import Command, DType, Engine, Opcode, scenario_from_dict
 from tensorqueue.executor import run_scenario
-from tensorqueue.queues import JobState, SchedulerError, Stream
+from tensorqueue.queues import JobState, Reason, SchedulerError, Stream
 from tensorqueue.reference import audit
 from tensorqueue.storage import Layout, StorageError
 
@@ -86,6 +86,64 @@ class DeviceTests(unittest.TestCase):
         self.device.drain()
         self.assertEqual(self.device.clock, 1)
         self.assertEqual(self.device.output("a"), (4,))
+        self.device.assert_idle()
+
+    def test_cancellation_releases_pure_storage_waits_only(self):
+        self.store.define_tensor("one", (2,), DType.U8, [1, 2])
+        self.store.define_tensor("two", (2,), DType.U8, [3, 4])
+        long = self.device.submit(fill("long", "a", "one", 9, ticks=100))
+        reader = self.device.submit(copy("reader", "b", "one", "two"))
+        writer = self.device.submit(fill("writer", "c", "one", 5))
+        tail = self.device.submit(fill("tail", "a", "one", 8))
+        explicit = self.device.submit(fill("explicit", "b", "two", 7, after=("long",)))
+        roles = {
+            job.label: {dep.ticket: set(dep.reasons) for dep in job.request.dependencies}
+            for job in (reader, writer, tail, explicit)
+        }
+        self.assertEqual(roles["reader"][long.ticket], {Reason.HAZARD})
+        self.assertEqual(roles["writer"][long.ticket], {Reason.HAZARD})
+        self.assertEqual(roles["tail"][long.ticket], {Reason.STREAM, Reason.HAZARD})
+        self.assertEqual(roles["explicit"][long.ticket], {Reason.EXPLICIT})
+        self.device.advance(1)
+        self.assertIs(long.state, JobState.RUNNING)
+        busy = self.device.queues.resources.inspect()
+        self.assertEqual((busy["scratch_used"], busy["lanes"]["sim"], busy["engines"]["copy"]), (2, 1, 1))
+        self.assertTrue(self.device.cancel("long"))
+        # The cancellation frees the lane, engine slot, scratch, lease and footprint.
+        released = self.device.queues.resources.inspect()
+        self.assertEqual((released["scratch_used"], released["lanes"]["sim"], released["engines"]["copy"]), (0, 0, 0))
+        self.assertNotIn(long.ticket, self.device.hazards.inspect()["live"])
+        self.assertEqual(self.device.output("one"), (1, 2))
+        self.device.drain()
+        # Storage waiters ran on the last committed bytes; the stale completion at
+        # tick 101 was ignored, so the clock stops at the last real completion.
+        self.assertIs(reader.state, JobState.SUCCEEDED)
+        self.assertIs(writer.state, JobState.SUCCEEDED)
+        self.assertEqual((reader.started, reader.ended, writer.ended), (1, 2, 3))
+        self.assertEqual(self.device.clock, 3)
+        self.assertEqual(self.device.output("one"), (5, 5))
+        self.assertEqual(self.device.output("two"), (1, 2))
+        # Stream and explicit edges still observe the cancellation.
+        self.assertIs(tail.state, JobState.BLOCKED)
+        self.assertEqual(tail.error, "dependency 'long' cancelled")
+        self.assertIs(explicit.state, JobState.BLOCKED)
+        self.assertEqual(explicit.error, "dependency 'long' cancelled")
+        self.device.assert_idle()
+
+    def test_cancelled_queued_command_releases_storage_waits(self):
+        self.store.define_tensor("one", (2,), DType.U8, [1, 2])
+        self.store.define_tensor("two", (2,), DType.U8)
+        blocker = self.device.submit(fill("blocker", "a", "two", 4, ticks=10))
+        discarded = self.device.submit(fill("discarded", "a", "one", 9))
+        reader = self.device.submit(copy("reader", "b", "one", "two"))
+        self.assertIs(discarded.state, JobState.QUEUED)
+        self.assertTrue(self.device.cancel("discarded"))
+        status = self.device.dispatch_status("reader")
+        self.assertEqual([item["name"] for item in status["blockers"]], ["blocker"])
+        self.device.drain()
+        self.assertIs(reader.state, JobState.SUCCEEDED)
+        self.assertEqual(self.device.output("two"), (1, 2))
+        self.assertIs(blocker.state, JobState.SUCCEEDED)
         self.device.assert_idle()
 
     def test_broadcast_as_output_is_rejected(self):

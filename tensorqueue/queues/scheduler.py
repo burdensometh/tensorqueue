@@ -8,7 +8,7 @@ from types import MappingProxyType
 from typing import Iterable, Mapping, Protocol
 
 from .resources import Reservation, Resources
-from .state import Job, JobState, QueueEvent, Request, Stream
+from .state import Job, JobState, QueueEvent, Request, Stream, releases_storage_wait
 
 
 class SchedulerError(ValueError):
@@ -155,6 +155,8 @@ class Scheduler:
         for dependency in job.request.dependencies:
             prior = self._jobs[dependency.ticket]
             if prior.state.terminal and prior.state is not JobState.SUCCEEDED:
+                if releases_storage_wait(prior.state, dependency.reasons):
+                    continue
                 self._settle(job, JobState.BLOCKED, f"dependency {prior.label!r} {prior.state.value}")
                 return None
             if not prior.state.terminal:

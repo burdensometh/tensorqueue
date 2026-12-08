@@ -45,6 +45,67 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(focus["failed_roots"], ["failed-write"])
         self.assertGreater(analyze_timeline(outcome.to_dict())["scratch_peak"], 0)
 
+    def test_cancelled_command_releases_storage_waiters_end_to_end(self):
+        scenario = scenario_from_dict({
+            "version": 1,
+            "scratch_bytes": 64,
+            "lanes": {"lane": 4},
+            "engine_slots": {"compute": 2, "copy": 4},
+            "streams": [
+                {"name": "writer", "lane": "lane"},
+                {"name": "reader", "lane": "lane"},
+                {"name": "waiter", "lane": "lane"},
+                {"name": "dependent", "lane": "lane"},
+            ],
+            "actions": [
+                {"action": "tensor", "name": "one", "shape": [2], "dtype": "u8", "values": [1, 2]},
+                {"action": "tensor", "name": "two", "shape": [2], "dtype": "u8", "values": [3, 4]},
+                {"action": "submit", "command": {
+                    "label": "long-write", "opcode": "fill", "stream": "writer",
+                    "output": "one", "attrs": {"value": 9}, "ticks": 50}},
+                {"action": "submit", "command": {
+                    "label": "storage-reader", "opcode": "copy", "stream": "reader",
+                    "inputs": ["one"], "output": "two"}},
+                {"action": "submit", "command": {
+                    "label": "storage-writer", "opcode": "fill", "stream": "waiter",
+                    "output": "one", "attrs": {"value": 5}}},
+                {"action": "submit", "command": {
+                    "label": "stream-tail", "opcode": "fill", "stream": "writer",
+                    "output": "two", "attrs": {"value": 8}}},
+                {"action": "submit", "command": {
+                    "label": "explicit-waiter", "opcode": "fill", "stream": "dependent",
+                    "output": "two", "attrs": {"value": 7}, "after": ["long-write"]}},
+                {"action": "advance", "tick": 2},
+                {"action": "observe", "name": "in-flight", "view": "one"},
+                {"action": "cancel", "label": "long-write"},
+                {"action": "drain"},
+                {"action": "observe", "name": "settled", "view": "one"},
+            ],
+            "outputs": ["one", "two"],
+        })
+        outcome = run_scenario(scenario)
+        states = {row["label"]: row["state"] for row in outcome.jobs}
+        self.assertEqual(states, {
+            "long-write": "cancelled",
+            "storage-reader": "succeeded",
+            "storage-writer": "succeeded",
+            "stream-tail": "blocked",
+            "explicit-waiter": "blocked",
+        })
+        # The reader observed the last committed bytes of "one"; the storage waiter
+        # overwrote it once the cancelled command freed the bytes.
+        self.assertEqual(outcome.outputs, {"one": (5, 5), "two": (1, 2)})
+        self.assertEqual(
+            {item.name: item.values for item in outcome.observations},
+            {"in-flight": (1, 2), "settled": (5, 5)},
+        )
+        self.assertTrue(audit(scenario, outcome.to_dict()).ok)
+        self.assertEqual(analyze_timeline(outcome.to_dict())["ticks"], 4)
+        focus = analyze_dependencies(outcome.to_dict(), "storage-reader")["focus"]
+        self.assertEqual((focus["ready_tick"], focus["ready_queue_ticks"]), (2, 0))
+        blocked = analyze_dependencies(outcome.to_dict(), "stream-tail")["focus"]
+        self.assertEqual(blocked["failed_roots"], ["long-write"])
+
     def test_evidence_checks_detect_removed_starts_and_value_changes(self):
         scenario = read_scenario(EXAMPLES / "lifecycle.v1.json")
         outcome = run_scenario(scenario).to_dict()
